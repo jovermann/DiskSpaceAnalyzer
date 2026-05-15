@@ -194,7 +194,7 @@ private struct TreemapTileView: View {
         let item = tile.item
         let rect = tile.rect.integral
         let relativeSize = Double(item.size) / Double(rootSize)
-        let baseColor = palette.color(for: item.url)
+        let baseColor = palette.color(for: tile.colorURL)
 
         ZStack(alignment: .topLeading) {
             Rectangle()

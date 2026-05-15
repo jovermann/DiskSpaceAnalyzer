@@ -39,7 +39,6 @@ struct ScanProgress: Equatable {
 
 enum TreemapDisplayMode: String, CaseIterable, Identifiable {
     case files
-    case directoriesAndFiles
     case directories
 
     var id: String { rawValue }
@@ -48,8 +47,6 @@ enum TreemapDisplayMode: String, CaseIterable, Identifiable {
         switch self {
         case .files:
             return "Files"
-        case .directoriesAndFiles:
-            return "Dirs and Files"
         case .directories:
             return "Dirs"
         }
