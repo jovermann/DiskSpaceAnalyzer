@@ -51,6 +51,16 @@ struct ContentView: View {
                 .pickerStyle(.menu)
                 .frame(width: 150)
                 .help("Items to Display")
+
+                Picker("Min px", selection: $model.minimumTilePixels) {
+                    ForEach(0...5, id: \.self) { value in
+                        Text("\(value) px")
+                            .tag(value)
+                    }
+                }
+                .pickerStyle(.menu)
+                .frame(width: 90)
+                .help("Minimum tile size in pixels")
             }
         }
         .sheet(item: $model.selectedInfoItem) { item in
@@ -108,6 +118,30 @@ private struct EmptyStateView: View {
                 Label("Choose Directory", systemImage: "folder")
             }
             .controlSize(.large)
+
+            if !model.recentDirectories.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Recent Directories")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    ForEach(model.recentDirectories, id: \.path) { url in
+                        Button {
+                            model.startScan(url)
+                        } label: {
+                            HStack {
+                                Image(systemName: "clock.arrow.circlepath")
+                                Text(url.path)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer()
+                            }
+                        }
+                        .buttonStyle(.link)
+                    }
+                }
+                .frame(width: 420)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -143,9 +177,15 @@ private struct StatusBar: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Text(model.status)
-                .lineLimit(1)
-                .truncationMode(.middle)
+            if let hoveredItem = model.hoveredItem {
+                Text("\(hoveredItem.url.path) - \(hoveredItem.size.formattedByteCount)")
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            } else {
+                Text(model.status)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
 
             Spacer()
 
@@ -170,148 +210,296 @@ struct TreemapView: View {
     var body: some View {
         GeometryReader { proxy in
             let rect = CGRect(origin: .zero, size: proxy.size)
-            let tiles = TreemapLayout(displayMode: model.displayMode).tiles(for: root, in: rect)
+            let tiles = TreemapLayout(
+                displayMode: model.displayMode,
+                minimumTilePixels: model.minimumTilePixels
+            ).tiles(for: root, in: rect)
 
-            ZStack(alignment: .topLeading) {
-                ForEach(tiles) { tile in
-                    TreemapTileView(tile: tile, rootSize: max(root.size, 1), palette: model.selectedPalette)
-                        .position(x: tile.rect.midX, y: tile.rect.midY)
-                }
-            }
+            TreemapCanvasView(
+                tiles: tiles,
+                rootSize: max(root.size, 1),
+                rootURL: root.url,
+                palette: model.selectedPalette,
+                setHoveredItem: model.setHoveredItem(_:),
+                showInfo: model.showInfo(for:),
+                moveToTrash: model.moveToTrash(_:)
+            )
             .background(Color(nsColor: .controlBackgroundColor))
             .clipShape(RoundedRectangle(cornerRadius: 6))
         }
     }
 }
 
-private struct TreemapTileView: View {
-    @EnvironmentObject private var model: DiskAnalyzerModel
-    let tile: TreemapTile
+private struct TreemapCanvasView: NSViewRepresentable {
+    let tiles: [TreemapTile]
     let rootSize: Int64
+    let rootURL: URL
     let palette: ColorPalette
+    let setHoveredItem: (DiskItem?) -> Void
+    let showInfo: (DiskItem) -> Void
+    let moveToTrash: (URL) -> Void
 
-    var body: some View {
-        let item = tile.item
+    func makeNSView(context: Context) -> TreemapCanvasNSView {
+        TreemapCanvasNSView()
+    }
+
+    func updateNSView(_ nsView: TreemapCanvasNSView, context: Context) {
+        nsView.tiles = tiles
+        nsView.rootSize = rootSize
+        nsView.rootURL = rootURL
+        nsView.palette = palette
+        nsView.setHoveredItem = setHoveredItem
+        nsView.showInfo = showInfo
+        nsView.moveToTrash = moveToTrash
+        nsView.needsDisplay = true
+    }
+}
+
+private struct RenderSignature: Equatable {
+    let boundsSize: CGSize
+    let tileCount: Int
+    let firstTileID: UUID?
+    let lastTileID: UUID?
+    let paletteID: String
+}
+
+private final class TreemapCanvasNSView: NSView {
+    var tiles: [TreemapTile] = []
+    var rootSize: Int64 = 1
+    var rootURL: URL?
+    var palette: ColorPalette = .balanced
+    var setHoveredItem: ((DiskItem?) -> Void)?
+    var showInfo: ((DiskItem) -> Void)?
+    var moveToTrash: ((URL) -> Void)?
+
+    private var hoveredTileID: UUID?
+    private var renderedImage: CGImage?
+    private var renderedSignature: RenderSignature?
+
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let signature = RenderSignature(
+            boundsSize: bounds.size,
+            tileCount: tiles.count,
+            firstTileID: tiles.first?.id,
+            lastTileID: tiles.last?.id,
+            paletteID: palette.id
+        )
+
+        if renderedSignature != signature {
+            renderedImage = renderBaseImage()
+            renderedSignature = signature
+        }
+
+        if let renderedImage, let context = NSGraphicsContext.current?.cgContext {
+            context.draw(renderedImage, in: bounds)
+        }
+
+        if let hoveredTile {
+            drawHighlight(for: hoveredTile)
+        }
+    }
+
+    private func renderBaseImage() -> CGImage? {
+        let width = max(Int(bounds.width.rounded(.up)), 1)
+        let height = max(Int(bounds.height.rounded(.up)), 1)
+        guard let bitmap = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+
+        NSGraphicsContext.saveGraphicsState()
+        let graphicsContext = NSGraphicsContext(cgContext: bitmap, flipped: true)
+        NSGraphicsContext.current = graphicsContext
+        NSColor.controlBackgroundColor.setFill()
+        CGRect(origin: .zero, size: bounds.size).fill()
+        for tile in tiles {
+            drawTile(tile)
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        return bitmap.makeImage()
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let point = convert(event.locationInWindow, from: nil)
+        guard let tile = tile(at: point) else { return nil }
+
+        let menu = NSMenu()
+        menu.addItem(menuItem("Get Info", action: #selector(showInfoAction(_:)), payload: MenuPayload(item: tile.item)))
+        menu.addItem(.separator())
+        menu.addItem(menuItem("Move This Item to Trash", action: #selector(moveToTrashAction(_:)), payload: MenuPayload(url: tile.item.url)))
+
+        if let parent = ancestorURL(for: tile.item.url, levelsUp: 1) {
+            menu.addItem(menuItem("Move Parent Folder to Trash", action: #selector(moveToTrashAction(_:)), payload: MenuPayload(url: parent)))
+        }
+
+        if let grandparent = ancestorURL(for: tile.item.url, levelsUp: 2) {
+            menu.addItem(menuItem("Move Parent's Parent Folder to Trash", action: #selector(moveToTrashAction(_:)), payload: MenuPayload(url: grandparent)))
+        }
+
+        return menu
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea(_:))
+        addTrackingArea(NSTrackingArea(
+            rect: bounds,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow],
+            owner: self
+        ))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let tile = tile(at: point)
+        if hoveredTileID != tile?.id {
+            hoveredTileID = tile?.id
+            setHoveredItem?(tile?.item)
+            needsDisplay = true
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hoveredTileID = nil
+        setHoveredItem?(nil)
+        needsDisplay = true
+    }
+
+    private var hoveredTile: TreemapTile? {
+        guard let hoveredTileID else { return nil }
+        return tiles.first { $0.id == hoveredTileID }
+    }
+
+    private func drawTile(_ tile: TreemapTile) {
         let rect = tile.rect.integral
-        let relativeSize = Double(item.size) / Double(rootSize)
-        let baseColor = palette.color(for: tile.colorURL)
+        guard rect.width > 0, rect.height > 0 else { return }
 
-        ZStack(alignment: .topLeading) {
-            Rectangle()
-                .fill(tileGradient(baseColor: baseColor))
+        let baseColor = nsColor(for: tile.colorURL)
+        let lightColor = baseColor.blended(withFraction: 0.24, of: .white) ?? baseColor
+        let darkColor = baseColor.blended(withFraction: 0.30, of: .black) ?? baseColor
 
-            Rectangle()
-                .fill(edgeHighlight)
-                .blendMode(.screen)
+        NSGradient(colors: [lightColor, baseColor, darkColor])?.draw(in: rect, angle: -45)
+        NSGradient(colors: [
+            NSColor.white.withAlphaComponent(0.30),
+            NSColor.white.withAlphaComponent(0.06),
+            NSColor.clear
+        ])?.draw(in: rect, angle: 45)
+        NSGradient(colors: [
+            NSColor.clear,
+            NSColor.black.withAlphaComponent(0.12),
+            NSColor.black.withAlphaComponent(0.28)
+        ])?.draw(in: rect, angle: -45)
 
-            Rectangle()
-                .fill(edgeShadow)
-                .blendMode(.multiply)
+        NSColor.white.withAlphaComponent(0.35).setStroke()
+        let borderPath = NSBezierPath(rect: rect.insetBy(dx: 0.5, dy: 0.5))
+        borderPath.lineWidth = 0.7
+        borderPath.stroke()
 
-            Rectangle()
-                .strokeBorder(borderColor(for: item), lineWidth: item.isDirectory ? 1.2 : 0.7)
-
-            if shouldShowLabel(in: rect) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.displayName)
-                        .font(item.isDirectory ? .caption.weight(.semibold) : .caption2)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-
-                    if rect.height > 34 {
-                        Text("\(item.size.formattedByteCount) • \(relativeSize.formatted(.percent.precision(.fractionLength(1))))")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-                .padding(4)
-                .foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.45), radius: 1, x: 0, y: 1)
-            }
+        if shouldDrawLabel(in: rect) {
+            drawLabel(for: tile, in: rect)
         }
-        .frame(width: max(rect.width, 0), height: max(rect.height, 0))
-        .contentShape(Rectangle())
-        .contextMenu {
-            Button {
-                model.showInfo(for: item)
-            } label: {
-                Label("Get Info", systemImage: "info.circle")
-            }
+    }
 
-            Divider()
+    private func drawHighlight(for tile: TreemapTile) {
+        for frame in tile.ancestors.dropFirst() {
+            let inset = CGFloat(frame.depth % 4) * 1.5 + 1
+            let rect = frame.rect.insetBy(dx: inset, dy: inset)
+            NSColor.white.withAlphaComponent(0.92).setStroke()
+            let path = NSBezierPath(rect: rect)
+            path.lineWidth = max(2.0, 5.0 - CGFloat(frame.depth) * 0.25)
+            path.stroke()
 
-            Button(role: .destructive) {
-                model.moveToTrash(item.url)
-            } label: {
-                Label("Move This Item to Trash", systemImage: "trash")
-            }
-
-            if let parent = ancestorURL(for: item.url, levelsUp: 1) {
-                Button(role: .destructive) {
-                    model.moveToTrash(parent)
-                } label: {
-                    Label("Move Parent Folder to Trash", systemImage: "folder.badge.minus")
-                }
-            }
-
-            if let grandparent = ancestorURL(for: item.url, levelsUp: 2) {
-                Button(role: .destructive) {
-                    model.moveToTrash(grandparent)
-                } label: {
-                    Label("Move Parent's Parent Folder to Trash", systemImage: "folder.badge.minus")
-                }
-            }
+            NSColor.black.withAlphaComponent(0.40).setStroke()
+            let shadowPath = NSBezierPath(rect: rect.insetBy(dx: -1, dy: -1))
+            shadowPath.lineWidth = 1
+            shadowPath.stroke()
         }
-        .help("\(item.url.path)\n\(item.size.formattedByteCount)")
+
+        NSColor.white.setStroke()
+        let filePath = NSBezierPath(rect: tile.rect.insetBy(dx: 0.5, dy: 0.5))
+        filePath.lineWidth = 2
+        filePath.stroke()
     }
 
-    private func shouldShowLabel(in rect: CGRect) -> Bool {
-        rect.width >= 62 && rect.height >= 24
+    private func drawLabel(for tile: TreemapTile, in rect: CGRect) {
+        let relativeSize = Double(tile.item.size) / Double(max(rootSize, 1))
+        let title = tile.item.displayName as NSString
+        let detail = "\(tile.item.size.formattedByteCount) • \(relativeSize.formatted(.percent.precision(.fractionLength(1))))" as NSString
+
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingMiddle
+
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.45)
+        shadow.shadowOffset = NSSize(width: 0, height: 1)
+        shadow.shadowBlurRadius = 1
+
+        let titleAttributes: [NSAttributedString.Key: Any] = [
+            .font: tile.item.isDirectory ? NSFont.boldSystemFont(ofSize: 11) : NSFont.systemFont(ofSize: 10),
+            .foregroundColor: NSColor.white,
+            .paragraphStyle: paragraph,
+            .shadow: shadow
+        ]
+
+        let detailAttributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 9),
+            .foregroundColor: NSColor.white.withAlphaComponent(0.84),
+            .paragraphStyle: paragraph,
+            .shadow: shadow
+        ]
+
+        let textRect = rect.insetBy(dx: 4, dy: 3)
+        title.draw(in: CGRect(x: textRect.minX, y: textRect.minY, width: textRect.width, height: 14), withAttributes: titleAttributes)
+
+        if rect.height > 38 {
+            detail.draw(in: CGRect(x: textRect.minX, y: textRect.minY + 14, width: textRect.width, height: 12), withAttributes: detailAttributes)
+        }
     }
 
-    private func tileGradient(baseColor: Color) -> LinearGradient {
-        LinearGradient(
-            colors: [
-                baseColor.opacity(0.98),
-                baseColor.opacity(0.78),
-                Color.black.opacity(0.18)
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
+    private func shouldDrawLabel(in rect: CGRect) -> Bool {
+        rect.width >= 72 && rect.height >= 26
     }
 
-    private var edgeHighlight: LinearGradient {
-        LinearGradient(
-            colors: [
-                Color.white.opacity(0.36),
-                Color.white.opacity(0.10),
-                Color.clear
-            ],
-            startPoint: .topLeading,
-            endPoint: .center
-        )
+    private func nsColor(for url: URL) -> NSColor {
+        let color = NSColor(palette.color(for: url))
+        return color.usingColorSpace(.deviceRGB) ?? color
     }
 
-    private var edgeShadow: LinearGradient {
-        LinearGradient(
-            colors: [
-                Color.clear,
-                Color.black.opacity(0.12),
-                Color.black.opacity(0.30)
-            ],
-            startPoint: .center,
-            endPoint: .bottomTrailing
-        )
+    private func tile(at point: CGPoint) -> TreemapTile? {
+        for tile in tiles.reversed() where tile.rect.contains(point) {
+            return tile
+        }
+        return nil
     }
 
-    private func borderColor(for item: DiskItem) -> Color {
-        item.isDirectory ? Color.white.opacity(0.55) : Color.white.opacity(0.38)
+    private func menuItem(_ title: String, action: Selector, payload: MenuPayload) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        item.representedObject = payload
+        return item
+    }
+
+    @objc private func showInfoAction(_ sender: NSMenuItem) {
+        guard let item = (sender.representedObject as? MenuPayload)?.item else { return }
+        showInfo?(item)
+    }
+
+    @objc private func moveToTrashAction(_ sender: NSMenuItem) {
+        guard let url = (sender.representedObject as? MenuPayload)?.url else { return }
+        moveToTrash?(url)
     }
 
     private func ancestorURL(for url: URL, levelsUp: Int) -> URL? {
-        guard levelsUp > 0, let rootURL = model.rootItem?.url else { return nil }
+        guard levelsUp > 0, let rootURL else { return nil }
 
         var candidate = url
         for _ in 0..<levelsUp {
@@ -325,6 +513,21 @@ private struct TreemapTileView: View {
         }
 
         return candidate.path == url.path ? nil : candidate
+    }
+}
+
+private final class MenuPayload: NSObject {
+    let item: DiskItem?
+    let url: URL?
+
+    init(item: DiskItem) {
+        self.item = item
+        self.url = nil
+    }
+
+    init(url: URL) {
+        self.item = nil
+        self.url = url
     }
 }
 

@@ -12,9 +12,19 @@ final class DiskAnalyzerModel: ObservableObject {
     @Published var errorMessage: String?
     @Published var selectedPalette: ColorPalette = .balanced
     @Published var displayMode: TreemapDisplayMode = .files
+    @Published var minimumTilePixels = 2
+    @Published var hoveredItem: DiskItem?
+    @Published private(set) var recentDirectories: [URL] = []
 
     private var scanTask: Task<Void, Never>?
     private var didRunStartupScan = false
+    private let recentDirectoriesKey = "recentDirectories"
+
+    init() {
+        recentDirectories = UserDefaults.standard.stringArray(forKey: recentDirectoriesKey)?
+            .map { URL(fileURLWithPath: $0) }
+            .filter { FileManager.default.fileExists(atPath: $0.path) } ?? []
+    }
 
     func presentDirectoryPicker() {
         let panel = NSOpenPanel()
@@ -33,6 +43,7 @@ final class DiskAnalyzerModel: ObservableObject {
         scanTask?.cancel()
         selectedDirectory = url
         rootItem = nil
+        hoveredItem = nil
         progress = ScanProgress(scannedItems: 0, totalItems: 0, currentPath: url.path)
         isScanning = true
         errorMessage = nil
@@ -51,6 +62,7 @@ final class DiskAnalyzerModel: ObservableObject {
                 guard !Task.isCancelled else { return }
                 rootItem = item
                 isScanning = false
+                rememberRecentDirectory(url)
                 status = "Scanned \(item.fileCount) files in \(item.directoryCount) directories, \(item.size.formattedByteCount)."
             } catch is CancellationError {
                 isScanning = false
@@ -85,6 +97,10 @@ final class DiskAnalyzerModel: ObservableObject {
         selectedInfoItem = item
     }
 
+    func setHoveredItem(_ item: DiskItem?) {
+        hoveredItem = item
+    }
+
     func moveToTrash(_ url: URL) {
         do {
             var resultingURL: NSURL?
@@ -95,5 +111,13 @@ final class DiskAnalyzerModel: ObservableObject {
             errorMessage = error.localizedDescription
             status = "Could not move \(url.lastPathComponent) to Trash."
         }
+    }
+
+    private func rememberRecentDirectory(_ url: URL) {
+        let standardizedURL = url.standardizedFileURL
+        var updated = recentDirectories.filter { $0.standardizedFileURL.path != standardizedURL.path }
+        updated.insert(standardizedURL, at: 0)
+        recentDirectories = Array(updated.prefix(5))
+        UserDefaults.standard.set(recentDirectories.map(\.path), forKey: recentDirectoriesKey)
     }
 }
