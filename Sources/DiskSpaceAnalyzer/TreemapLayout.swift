@@ -79,18 +79,18 @@ struct TreemapLayout {
     private func layoutDirectories(item: DiskItem, in rect: CGRect, depth: Int) -> [TreemapTile] {
         guard item.isDirectory else { return [] }
 
-        var result = [TreemapTile(item: item, rect: rect, depth: depth, colorURL: item.url, ancestors: [])]
         let directoryChildren = item.children.filter { $0.isDirectory && $0.size > 0 }
-        guard !directoryChildren.isEmpty, rect.width > 18, rect.height > 18, isRenderableRect(rect) else {
-            return result
+        guard !directoryChildren.isEmpty else {
+            guard isRenderableRect(rect) else { return [] }
+            return [TreemapTile(item: item, rect: rect, depth: depth, colorURL: item.url, ancestors: [])]
         }
 
-        let contentRect = rect.insetBy(dx: 3, dy: 3).insetBy(dx: 0, dy: depth == 0 ? 0 : 16)
-        guard contentRect.width > 8, contentRect.height > 8 else {
-            return result
+        guard isRenderableRect(rect) else {
+            return []
         }
 
-        for childLayout in binaryLayout(items: directoryChildren, in: contentRect) {
+        var result: [TreemapTile] = []
+        for childLayout in binaryLayout(items: directoryChildren, in: rect) {
             result.append(contentsOf: layoutDirectories(item: childLayout.item, in: childLayout.rect, depth: depth + 1))
         }
 

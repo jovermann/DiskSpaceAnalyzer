@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import SwiftUI
 
 struct ContentView: View {
@@ -24,13 +25,6 @@ struct ContentView: View {
                     Label("Rescan", systemImage: "arrow.clockwise")
                 }
                 .disabled(model.selectedDirectory == nil || model.isScanning)
-
-                Button {
-                    model.cancelScan()
-                } label: {
-                    Label("Cancel", systemImage: "xmark.circle")
-                }
-                .disabled(!model.isScanning)
 
                 Picker("Palette", selection: $model.selectedPalette) {
                     ForEach(ColorPalette.allCases) { palette in
@@ -534,6 +528,9 @@ private final class MenuPayload: NSObject {
 private struct FileInfoView: View {
     @Environment(\.dismiss) private var dismiss
     let item: DiskItem
+    @State private var md5Sum: String?
+    @State private var md5Error: String?
+    @State private var isCalculatingMD5 = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -555,10 +552,28 @@ private struct FileInfoView: View {
                 if item.isDirectory {
                     infoRow("Contained files", "\(item.fileCount)")
                     infoRow("Contained folders", "\(max(item.directoryCount - 1, 0))")
+                } else if let md5Sum {
+                    infoRow("MD5", md5Sum)
+                } else if let md5Error {
+                    infoRow("MD5", md5Error)
                 }
             }
 
             HStack {
+                if !item.isDirectory {
+                    Button {
+                        calculateMD5()
+                    } label: {
+                        if isCalculatingMD5 {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Text("Get MD5 Sum")
+                        }
+                    }
+                    .disabled(isCalculatingMD5)
+                }
+
                 Spacer()
                 Button("Done") {
                     dismiss()
@@ -579,5 +594,43 @@ private struct FileInfoView: View {
                 .lineLimit(3)
                 .truncationMode(.middle)
         }
+    }
+
+    private func calculateMD5() {
+        isCalculatingMD5 = true
+        md5Error = nil
+
+        Task {
+            do {
+                let digest = try await Task.detached(priority: .userInitiated) {
+                    try MD5Calculator.md5(for: item.url)
+                }.value
+                md5Sum = digest
+            } catch {
+                md5Error = error.localizedDescription
+            }
+            isCalculatingMD5 = false
+        }
+    }
+}
+
+private enum MD5Calculator {
+    static func md5(for url: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer {
+            try? handle.close()
+        }
+
+        var hasher = Insecure.MD5()
+        while autoreleasepool(invoking: {
+            let data = handle.readData(ofLength: 1024 * 1024)
+            guard !data.isEmpty else {
+                return false
+            }
+            hasher.update(data: data)
+            return true
+        }) {}
+
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 }

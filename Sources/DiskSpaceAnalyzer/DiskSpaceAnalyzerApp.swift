@@ -20,6 +20,7 @@ struct DiskSpaceAnalyzerApp: App {
             ContentView()
                 .environmentObject(model)
                 .frame(minWidth: 900, minHeight: 620)
+                .navigationTitle(windowTitle)
                 .onAppear {
                     model.startStartupScanIfNeeded(options.startupDirectory)
                     if let openedDirectory = appDelegate.consumePendingDirectory() {
@@ -40,6 +41,15 @@ struct DiskSpaceAnalyzerApp: App {
                 .keyboardShortcut("o", modifiers: [.command])
             }
         }
+    }
+
+    private var windowTitle: String {
+        guard let selectedDirectory = model.selectedDirectory else {
+            return "DiskSpaceAnalyzer"
+        }
+
+        let name = selectedDirectory.lastPathComponent.isEmpty ? selectedDirectory.path : selectedDirectory.lastPathComponent
+        return "\(name) - DiskSpaceAnalyzer"
     }
 }
 
