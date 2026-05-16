@@ -145,13 +145,27 @@ private struct ScanningOverlay: View {
     @EnvironmentObject private var model: DiskAnalyzerModel
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Scanning directory")
+                .font(.headline)
+
             ProgressView(value: model.progress.fraction)
                 .progressViewStyle(.linear)
-                .frame(width: 360)
+                .frame(width: 440)
 
-            Text("\(model.progress.scannedItems) of \(model.progress.totalItems) items")
-                .font(.headline)
+            HStack {
+                Text("\(model.progress.scannedItems) of \(model.progress.totalItems) items")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+
+                Spacer()
+
+                Button {
+                    model.cancelScan()
+                } label: {
+                    Label("Cancel Scan", systemImage: "xmark.circle")
+                }
+            }
 
             Text(model.progress.currentPath)
                 .font(.caption)
@@ -160,7 +174,8 @@ private struct ScanningOverlay: View {
                 .truncationMode(.middle)
                 .frame(width: 440)
         }
-        .padding(20)
+        .padding(22)
+        .frame(width: 500)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
         .shadow(radius: 12)
     }
