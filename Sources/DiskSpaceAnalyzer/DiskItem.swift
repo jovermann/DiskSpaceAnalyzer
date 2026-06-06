@@ -55,6 +55,12 @@ enum ColorPalette: String, CaseIterable, Identifiable {
     case citrus
     case ocean
     case graphite
+    case rainbow8
+    case rainbow12
+    case rainbow16
+    case rainbow8x2
+    case rainbow12x2
+    case rainbow16x2
 
     var id: String { rawValue }
 
@@ -70,6 +76,18 @@ enum ColorPalette: String, CaseIterable, Identifiable {
             return "Ocean"
         case .graphite:
             return "Graphite"
+        case .rainbow8:
+            return "Rainbow 8"
+        case .rainbow12:
+            return "Rainbow 12"
+        case .rainbow16:
+            return "Rainbow 16"
+        case .rainbow8x2:
+            return "Rainbow 8*2"
+        case .rainbow12x2:
+            return "Rainbow 12*2"
+        case .rainbow16x2:
+            return "Rainbow 16*2"
         }
     }
 
@@ -122,12 +140,34 @@ enum ColorPalette: String, CaseIterable, Identifiable {
                 Color(red: 0.62, green: 0.52, blue: 0.34),
                 Color(red: 0.32, green: 0.52, blue: 0.56)
             ]
+        case .rainbow8:
+            return rainbowColors(count: 8)
+        case .rainbow12:
+            return rainbowColors(count: 12)
+        case .rainbow16:
+            return rainbowColors(count: 16)
+        case .rainbow8x2:
+            return doubledRainbowColors(count: 8)
+        case .rainbow12x2:
+            return doubledRainbowColors(count: 12)
+        case .rainbow16x2:
+            return doubledRainbowColors(count: 16)
         }
     }
 
     func color(for url: URL) -> Color {
         let value = abs(url.pathExtension.lowercased().hashValue ^ url.lastPathComponent.hashValue)
         return colors[value % colors.count]
+    }
+
+    private func rainbowColors(count: Int, brightness: Double = 1.0) -> [Color] {
+        (0..<count).map { index in
+            Color(hue: Double(index) / Double(count), saturation: 0.92, brightness: brightness)
+        }
+    }
+
+    private func doubledRainbowColors(count: Int) -> [Color] {
+        rainbowColors(count: count) + rainbowColors(count: count, brightness: 0.5)
     }
 }
 

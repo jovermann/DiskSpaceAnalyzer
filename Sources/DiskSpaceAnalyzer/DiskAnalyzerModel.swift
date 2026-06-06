@@ -10,7 +10,7 @@ final class DiskAnalyzerModel: ObservableObject {
     @Published var status = "Choose a directory to scan."
     @Published var selectedInfoItem: DiskItem?
     @Published var errorMessage: String?
-    @Published var selectedPalette: ColorPalette = .balanced
+    @Published var selectedPalette: ColorPalette = .rainbow16x2
     @Published var displayMode: TreemapDisplayMode = .files
     @Published var minimumTilePixels = 2
     @Published private(set) var recentDirectories: [URL] = []
