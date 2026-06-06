@@ -186,17 +186,8 @@ private struct StatusBar: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            if let hoveredItem = model.hoveredItem {
-                Text("\(hoveredItem.url.path) - \(hoveredItem.size.formattedByteCount)")
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            } else {
-                Text(model.status)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-
-            Spacer()
+            HoverStatusText(baseText: model.status)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
             if let root = model.rootItem {
                 Text(root.size.formattedByteCount)
@@ -212,6 +203,69 @@ private struct StatusBar: View {
     }
 }
 
+private struct HoverStatusText: NSViewRepresentable {
+    let baseText: String
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let textField = NSTextField(labelWithString: baseText)
+        textField.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        textField.textColor = .secondaryLabelColor
+        textField.lineBreakMode = .byTruncatingMiddle
+        textField.cell?.usesSingleLineMode = true
+        textField.maximumNumberOfLines = 1
+        textField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        context.coordinator.textField = textField
+        context.coordinator.baseText = baseText
+        context.coordinator.startObserving()
+        return textField
+    }
+
+    func updateNSView(_ nsView: NSTextField, context: Context) {
+        context.coordinator.textField = nsView
+        if context.coordinator.baseText != baseText {
+            context.coordinator.hoverText = nil
+        }
+        context.coordinator.baseText = baseText
+        if context.coordinator.hoverText == nil {
+            nsView.stringValue = baseText
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        weak var textField: NSTextField?
+        var baseText = ""
+        var hoverText: String?
+        private var isObserving = false
+
+        deinit {
+            if isObserving {
+                NotificationCenter.default.removeObserver(self)
+            }
+        }
+
+        func startObserving() {
+            guard !isObserving else { return }
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(hoverTextDidChange(_:)),
+                name: .diskSpaceAnalyzerHoverTextDidChange,
+                object: nil
+            )
+            isObserving = true
+        }
+
+        @objc private func hoverTextDidChange(_ notification: Notification) {
+            hoverText = notification.object as? String
+            textField?.stringValue = hoverText ?? baseText
+        }
+    }
+}
+
 struct TreemapView: View {
     @EnvironmentObject private var model: DiskAnalyzerModel
     let root: DiskItem
@@ -219,17 +273,17 @@ struct TreemapView: View {
     var body: some View {
         GeometryReader { proxy in
             let rect = CGRect(origin: .zero, size: proxy.size)
-            let tiles = TreemapLayout(
+            let layout = TreemapLayout(
                 displayMode: model.displayMode,
                 minimumTilePixels: model.minimumTilePixels
-            ).tiles(for: root, in: rect)
+            ).layout(for: root, in: rect)
 
             TreemapCanvasView(
-                tiles: tiles,
+                tiles: layout.tiles,
+                hitTree: layout.hitTree,
                 rootSize: max(root.size, 1),
                 rootURL: root.url,
                 palette: model.selectedPalette,
-                setHoveredItem: model.setHoveredItem(_:),
                 showInfo: model.showInfo(for:),
                 moveToTrash: model.moveToTrash(_:)
             )
@@ -241,10 +295,10 @@ struct TreemapView: View {
 
 private struct TreemapCanvasView: NSViewRepresentable {
     let tiles: [TreemapTile]
+    let hitTree: TreemapHitTree?
     let rootSize: Int64
     let rootURL: URL
     let palette: ColorPalette
-    let setHoveredItem: (DiskItem?) -> Void
     let showInfo: (DiskItem) -> Void
     let moveToTrash: (URL) -> Void
 
@@ -254,10 +308,10 @@ private struct TreemapCanvasView: NSViewRepresentable {
 
     func updateNSView(_ nsView: TreemapCanvasNSView, context: Context) {
         nsView.tiles = tiles
+        nsView.hitTree = hitTree
         nsView.rootSize = rootSize
         nsView.rootURL = rootURL
         nsView.palette = palette
-        nsView.setHoveredItem = setHoveredItem
         nsView.showInfo = showInfo
         nsView.moveToTrash = moveToTrash
         nsView.needsDisplay = true
@@ -273,15 +327,23 @@ private struct RenderSignature: Equatable {
 }
 
 private final class TreemapCanvasNSView: NSView {
-    var tiles: [TreemapTile] = []
+    var tiles: [TreemapTile] = [] {
+        didSet {
+            hoveredTile = nil
+        }
+    }
+    var hitTree: TreemapHitTree? {
+        didSet {
+            hoveredTile = nil
+        }
+    }
     var rootSize: Int64 = 1
     var rootURL: URL?
     var palette: ColorPalette = .balanced
-    var setHoveredItem: ((DiskItem?) -> Void)?
     var showInfo: ((DiskItem) -> Void)?
     var moveToTrash: ((URL) -> Void)?
 
-    private var hoveredTileID: UUID?
+    private var hoveredTile: TreemapTile?
     private var renderedImage: CGImage?
     private var renderedSignature: RenderSignature?
 
@@ -370,22 +432,20 @@ private final class TreemapCanvasNSView: NSView {
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         let tile = tile(at: point)
-        if hoveredTileID != tile?.id {
-            hoveredTileID = tile?.id
-            setHoveredItem?(tile?.item)
-            needsDisplay = true
+        if hoveredTile?.id != tile?.id {
+            let previousTile = hoveredTile
+            hoveredTile = tile
+            postHoverText(for: tile)
+            invalidateHighlight(for: previousTile)
+            invalidateHighlight(for: tile)
         }
     }
 
     override func mouseExited(with event: NSEvent) {
-        hoveredTileID = nil
-        setHoveredItem?(nil)
-        needsDisplay = true
-    }
-
-    private var hoveredTile: TreemapTile? {
-        guard let hoveredTileID else { return nil }
-        return tiles.first { $0.id == hoveredTileID }
+        let previousTile = hoveredTile
+        hoveredTile = nil
+        postHoverText(for: nil)
+        invalidateHighlight(for: previousTile)
     }
 
     private func drawTile(_ tile: TreemapTile) {
@@ -439,6 +499,18 @@ private final class TreemapCanvasNSView: NSView {
         filePath.stroke()
     }
 
+    private func invalidateHighlight(for tile: TreemapTile?) {
+        guard let tile else { return }
+
+        for frame in tile.ancestors.dropFirst() {
+            let inset = CGFloat(frame.depth % 4) * 1.5 + 1
+            let rect = frame.rect.insetBy(dx: inset, dy: inset).insetBy(dx: -8, dy: -8)
+            setNeedsDisplay(rect)
+        }
+
+        setNeedsDisplay(tile.rect.insetBy(dx: -4, dy: -4))
+    }
+
     private func drawLabel(for tile: TreemapTile, in rect: CGRect) {
         let relativeSize = Double(tile.item.size) / Double(max(rootSize, 1))
         let title = tile.item.displayName as NSString
@@ -484,10 +556,12 @@ private final class TreemapCanvasNSView: NSView {
     }
 
     private func tile(at point: CGPoint) -> TreemapTile? {
-        for tile in tiles.reversed() where tile.rect.contains(point) {
-            return tile
-        }
-        return nil
+        hitTree?.tile(at: point)
+    }
+
+    private func postHoverText(for tile: TreemapTile?) {
+        let text = tile.map { "\($0.item.url.path) - \($0.item.size.formattedByteCount)" }
+        NotificationCenter.default.post(name: .diskSpaceAnalyzerHoverTextDidChange, object: text)
     }
 
     private func menuItem(_ title: String, action: Selector, payload: MenuPayload) -> NSMenuItem {
@@ -523,6 +597,10 @@ private final class TreemapCanvasNSView: NSView {
 
         return candidate.path == url.path ? nil : candidate
     }
+}
+
+private extension Notification.Name {
+    static let diskSpaceAnalyzerHoverTextDidChange = Notification.Name("diskSpaceAnalyzerHoverTextDidChange")
 }
 
 private final class MenuPayload: NSObject {

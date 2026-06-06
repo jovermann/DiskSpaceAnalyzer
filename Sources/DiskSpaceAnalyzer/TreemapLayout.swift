@@ -10,6 +10,26 @@ struct TreemapTile: Identifiable {
     let ancestors: [DirectoryFrame]
 }
 
+struct TreemapLayoutResult {
+    let tiles: [TreemapTile]
+    let hitTree: TreemapHitTree?
+}
+
+indirect enum TreemapHitTree {
+    case tile(TreemapTile)
+    case split(rect: CGRect, first: TreemapHitTree?, second: TreemapHitTree?)
+
+    func tile(at point: CGPoint) -> TreemapTile? {
+        switch self {
+        case .tile(let tile):
+            return tile.rect.contains(point) ? tile : nil
+        case .split(let rect, let first, let second):
+            guard rect.contains(point) else { return nil }
+            return first?.tile(at: point) ?? second?.tile(at: point)
+        }
+    }
+}
+
 struct DirectoryFrame: Hashable {
     let item: DiskItem
     let rect: CGRect
@@ -27,7 +47,13 @@ struct TreemapLayout {
     }
 
     func tiles(for root: DiskItem, in bounds: CGRect) -> [TreemapTile] {
-        guard root.size > 0, bounds.width > 1, bounds.height > 1 else { return [] }
+        layout(for: root, in: bounds).tiles
+    }
+
+    func layout(for root: DiskItem, in bounds: CGRect) -> TreemapLayoutResult {
+        guard root.size > 0, bounds.width > 1, bounds.height > 1 else {
+            return TreemapLayoutResult(tiles: [], hitTree: nil)
+        }
 
         switch displayMode {
         case .files:
@@ -42,69 +68,124 @@ struct TreemapLayout {
         in rect: CGRect,
         depth: Int,
         ancestors: [DirectoryFrame]
-    ) -> [TreemapTile] {
-        guard rect.width > 0, rect.height > 0, rect.isFinite else { return [] }
+    ) -> TreemapLayoutResult {
+        guard rect.width > 0, rect.height > 0, rect.isFinite else {
+            return TreemapLayoutResult(tiles: [], hitTree: nil)
+        }
 
         if !item.isDirectory {
-            guard isRenderableFileRect(rect) else { return [] }
-            return [TreemapTile(
+            guard isRenderableFileRect(rect) else {
+                return TreemapLayoutResult(tiles: [], hitTree: nil)
+            }
+            let tile = TreemapTile(
                 item: item,
                 rect: rect,
                 depth: depth,
                 colorURL: ancestors.last?.item.url ?? item.url.deletingLastPathComponent(),
                 ancestors: ancestors
-            )]
+            )
+            return TreemapLayoutResult(tiles: [tile], hitTree: .tile(tile))
         }
 
         guard !item.children.isEmpty, isRenderableRect(rect) else {
-            return []
+            return TreemapLayoutResult(tiles: [], hitTree: nil)
         }
 
         let directoryFrame = DirectoryFrame(item: item, rect: rect, depth: depth)
         let childAncestors = ancestors + [directoryFrame]
 
-        var result: [TreemapTile] = []
-        for childLayout in binaryLayout(items: item.children, in: rect) {
-            result.append(contentsOf: layoutFiles(
-                item: childLayout.item,
-                in: childLayout.rect,
-                depth: depth + 1,
-                ancestors: childAncestors
-            ))
-        }
-
-        return result
+        return layoutFileChildren(
+            binaryLayoutTree(items: item.children, in: rect),
+            depth: depth,
+            ancestors: childAncestors
+        )
     }
 
-    private func layoutDirectories(item: DiskItem, in rect: CGRect, depth: Int) -> [TreemapTile] {
-        guard item.isDirectory else { return [] }
+    private func layoutFileChildren(
+        _ tree: BinaryLayoutTree?,
+        depth: Int,
+        ancestors: [DirectoryFrame]
+    ) -> TreemapLayoutResult {
+        guard let tree else {
+            return TreemapLayoutResult(tiles: [], hitTree: nil)
+        }
+
+        switch tree {
+        case .leaf(let child, let rect):
+            return layoutFiles(
+                item: child,
+                in: rect,
+                depth: depth + 1,
+                ancestors: ancestors
+            )
+        case .split(let rect, let first, let second):
+            let firstResult = layoutFileChildren(first, depth: depth, ancestors: ancestors)
+            let secondResult = layoutFileChildren(second, depth: depth, ancestors: ancestors)
+            return combine(firstResult, secondResult, rect: rect)
+        }
+    }
+
+    private func layoutDirectories(item: DiskItem, in rect: CGRect, depth: Int) -> TreemapLayoutResult {
+        guard item.isDirectory else {
+            return TreemapLayoutResult(tiles: [], hitTree: nil)
+        }
 
         let directoryChildren = item.children.filter { $0.isDirectory && $0.size > 0 }
         guard !directoryChildren.isEmpty else {
-            guard isRenderableRect(rect) else { return [] }
-            return [TreemapTile(item: item, rect: rect, depth: depth, colorURL: item.url, ancestors: [])]
+            guard isRenderableRect(rect) else {
+                return TreemapLayoutResult(tiles: [], hitTree: nil)
+            }
+            let tile = TreemapTile(item: item, rect: rect, depth: depth, colorURL: item.url, ancestors: [])
+            return TreemapLayoutResult(tiles: [tile], hitTree: .tile(tile))
         }
 
         guard isRenderableRect(rect) else {
-            return []
+            return TreemapLayoutResult(tiles: [], hitTree: nil)
         }
 
-        var result: [TreemapTile] = []
-        for childLayout in binaryLayout(items: directoryChildren, in: rect) {
-            result.append(contentsOf: layoutDirectories(item: childLayout.item, in: childLayout.rect, depth: depth + 1))
-        }
-
-        return result
+        return layoutDirectoryChildren(binaryLayoutTree(items: directoryChildren, in: rect), depth: depth)
     }
 
-    private func binaryLayout(items: [DiskItem], in rect: CGRect) -> [(item: DiskItem, rect: CGRect)] {
+    private func layoutDirectoryChildren(_ tree: BinaryLayoutTree?, depth: Int) -> TreemapLayoutResult {
+        guard let tree else {
+            return TreemapLayoutResult(tiles: [], hitTree: nil)
+        }
+
+        switch tree {
+        case .leaf(let child, let rect):
+            return layoutDirectories(item: child, in: rect, depth: depth + 1)
+        case .split(let rect, let first, let second):
+            let firstResult = layoutDirectoryChildren(first, depth: depth)
+            let secondResult = layoutDirectoryChildren(second, depth: depth)
+            return combine(firstResult, secondResult, rect: rect)
+        }
+    }
+
+    private func combine(
+        _ first: TreemapLayoutResult,
+        _ second: TreemapLayoutResult,
+        rect: CGRect
+    ) -> TreemapLayoutResult {
+        let tiles = first.tiles + second.tiles
+        let hitTree: TreemapHitTree?
+
+        if first.hitTree == nil, second.hitTree == nil {
+            hitTree = nil
+        } else {
+            hitTree = .split(rect: rect, first: first.hitTree, second: second.hitTree)
+        }
+
+        return TreemapLayoutResult(tiles: tiles, hitTree: hitTree)
+    }
+
+    private func binaryLayoutTree(items: [DiskItem], in rect: CGRect) -> BinaryLayoutTree? {
         let visibleItems = items.filter { $0.size > 0 }
         guard !visibleItems.isEmpty, rect.width >= minimumLayoutSide, rect.height >= minimumLayoutSide else {
-            return []
+            return nil
         }
 
         if visibleItems.count == 1 {
-            return [(visibleItems[0], rect)]
+            return .leaf(item: visibleItems[0], rect: rect)
         }
 
         let sortedItems = visibleItems.sorted {
@@ -114,20 +195,20 @@ struct TreemapLayout {
             return $0.size > $1.size
         }
 
-        return binaryLayout(sortedItems: sortedItems, in: rect)
+        return binaryLayoutTree(sortedItems: sortedItems, in: rect)
     }
 
-    private func binaryLayout(sortedItems: [DiskItem], in rect: CGRect) -> [(item: DiskItem, rect: CGRect)] {
+    private func binaryLayoutTree(sortedItems: [DiskItem], in rect: CGRect) -> BinaryLayoutTree? {
         guard !sortedItems.isEmpty, rect.isFinite, rect.width >= minimumLayoutSide, rect.height >= minimumLayoutSide else {
-            return []
+            return nil
         }
 
         if sortedItems.count == 1 {
-            return [(sortedItems[0], rect)]
+            return .leaf(item: sortedItems[0], rect: rect)
         }
 
         let total = sortedItems.reduce(Int64(0)) { $0 + $1.size }
-        guard total > 0 else { return [] }
+        guard total > 0 else { return nil }
 
         let splitIndex = balancedSplitIndex(for: sortedItems, total: total)
         let firstItems = Array(sortedItems[..<splitIndex])
@@ -148,8 +229,11 @@ struct TreemapLayout {
             secondRect = CGRect(x: rect.minX, y: rect.minY + firstHeight, width: rect.width, height: max(rect.height - firstHeight, 0))
         }
 
-        return binaryLayout(sortedItems: firstItems, in: firstRect) +
-            binaryLayout(sortedItems: secondItems, in: secondRect)
+        return .split(
+            rect: rect,
+            first: binaryLayoutTree(sortedItems: firstItems, in: firstRect),
+            second: binaryLayoutTree(sortedItems: secondItems, in: secondRect)
+        )
     }
 
     private func balancedSplitIndex(for items: [DiskItem], total: Int64) -> Int {
@@ -183,6 +267,11 @@ struct TreemapLayout {
         }
         return rect.width >= minimum && rect.height >= minimum
     }
+}
+
+private indirect enum BinaryLayoutTree {
+    case leaf(item: DiskItem, rect: CGRect)
+    case split(rect: CGRect, first: BinaryLayoutTree?, second: BinaryLayoutTree?)
 }
 
 private extension CGRect {

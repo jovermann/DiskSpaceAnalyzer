@@ -8,21 +8,11 @@ struct DiskItem: Identifiable, Hashable {
     let size: Int64
     let isDirectory: Bool
     let children: [DiskItem]
+    let fileCount: Int
+    let directoryCount: Int
 
     var displayName: String {
         name.isEmpty ? url.path : name
-    }
-
-    var fileCount: Int {
-        if children.isEmpty {
-            return isDirectory ? 0 : 1
-        }
-        return children.reduce(0) { $0 + $1.fileCount }
-    }
-
-    var directoryCount: Int {
-        let descendants = children.reduce(0) { $0 + $1.directoryCount }
-        return descendants + (isDirectory ? 1 : 0)
     }
 }
 

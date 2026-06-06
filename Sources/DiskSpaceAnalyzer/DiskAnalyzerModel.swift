@@ -13,7 +13,6 @@ final class DiskAnalyzerModel: ObservableObject {
     @Published var selectedPalette: ColorPalette = .balanced
     @Published var displayMode: TreemapDisplayMode = .files
     @Published var minimumTilePixels = 2
-    @Published var hoveredItem: DiskItem?
     @Published private(set) var recentDirectories: [URL] = []
 
     private var scanTask: Task<Void, Never>?
@@ -43,7 +42,6 @@ final class DiskAnalyzerModel: ObservableObject {
         scanTask?.cancel()
         selectedDirectory = url
         rootItem = nil
-        hoveredItem = nil
         progress = ScanProgress(scannedItems: 0, totalItems: 0, currentPath: url.path)
         isScanning = true
         errorMessage = nil
@@ -95,10 +93,6 @@ final class DiskAnalyzerModel: ObservableObject {
 
     func showInfo(for item: DiskItem) {
         selectedInfoItem = item
-    }
-
-    func setHoveredItem(_ item: DiskItem?) {
-        hoveredItem = item
     }
 
     func moveToTrash(_ url: URL) {

@@ -117,7 +117,9 @@ struct DiskScanner {
                 name: url.lastPathComponent,
                 size: sortedChildren.reduce(0) { $0 + $1.size },
                 isDirectory: true,
-                children: sortedChildren
+                children: sortedChildren,
+                fileCount: sortedChildren.reduce(0) { $0 + $1.fileCount },
+                directoryCount: sortedChildren.reduce(1) { $0 + $1.directoryCount }
             )
         }
 
@@ -127,7 +129,9 @@ struct DiskScanner {
             name: url.lastPathComponent,
             size: Int64(allocatedSize),
             isDirectory: false,
-            children: []
+            children: [],
+            fileCount: 1,
+            directoryCount: 0
         )
     }
 
