@@ -39,7 +39,6 @@ struct DirectoryFrame: Hashable {
 struct TreemapLayout {
     let displayMode: TreemapDisplayMode
     let minimumTilePixels: Int
-    private let minimumLayoutSide: CGFloat = 0.5
 
     init(displayMode: TreemapDisplayMode, minimumTilePixels: Int = 2) {
         self.displayMode = displayMode
@@ -180,7 +179,7 @@ struct TreemapLayout {
 
     private func binaryLayoutTree(items: [DiskItem], in rect: CGRect) -> BinaryLayoutTree? {
         let visibleItems = items.filter { $0.size > 0 }
-        guard !visibleItems.isEmpty, rect.width >= minimumLayoutSide, rect.height >= minimumLayoutSide else {
+        guard !visibleItems.isEmpty, rect.width > 0, rect.height > 0 else {
             return nil
         }
 
@@ -199,7 +198,7 @@ struct TreemapLayout {
     }
 
     private func binaryLayoutTree(sortedItems: [DiskItem], in rect: CGRect) -> BinaryLayoutTree? {
-        guard !sortedItems.isEmpty, rect.isFinite, rect.width >= minimumLayoutSide, rect.height >= minimumLayoutSide else {
+        guard !sortedItems.isEmpty, rect.isFinite, rect.width > 0, rect.height > 0 else {
             return nil
         }
 

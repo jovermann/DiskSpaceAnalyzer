@@ -405,6 +405,7 @@ private final class TreemapCanvasNSView: NSView {
 
         let menu = NSMenu()
         menu.addItem(menuItem("Get Info", action: #selector(showInfoAction(_:)), payload: MenuPayload(item: tile.item)))
+        menu.addItem(menuItem("Copy Path", action: #selector(copyPathAction(_:)), payload: MenuPayload(item: tile.item)))
         menu.addItem(.separator())
         menu.addItem(menuItem("Move This Item to Trash", action: #selector(moveToTrashAction(_:)), payload: MenuPayload(url: tile.item.url)))
 
@@ -574,6 +575,12 @@ private final class TreemapCanvasNSView: NSView {
     @objc private func showInfoAction(_ sender: NSMenuItem) {
         guard let item = (sender.representedObject as? MenuPayload)?.item else { return }
         showInfo?(item)
+    }
+
+    @objc private func copyPathAction(_ sender: NSMenuItem) {
+        guard let item = (sender.representedObject as? MenuPayload)?.item else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(item.url.path, forType: .string)
     }
 
     @objc private func moveToTrashAction(_ sender: NSMenuItem) {
